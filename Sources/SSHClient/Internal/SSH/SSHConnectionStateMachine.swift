@@ -1,3 +1,9 @@
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 
 import Foundation
 import NIO
@@ -9,6 +15,7 @@ enum SSHConnectionEvent {
     case requestSession(SSHSessionStartingTask, TimeInterval, Promise<Void>)
     case connected(Channel)
     case authenticated(Channel)
+    case connectionFailed(SSHConnectionError)
     case disconnected
 }
 
@@ -71,7 +78,7 @@ struct SSHConnectionStateMachine {
                 return .connect(timeout)
             case .requestSession(_, _, let promise):
                 return .callPromise(promise, .failure(.requireActiveConnection))
-            case .connected, .authenticated, .disconnected:
+            case .connected, .authenticated, .connectionFailed, .disconnected:
                 assertionFailure("Invalid transition")
                 return .none
             }
@@ -86,6 +93,9 @@ struct SSHConnectionStateMachine {
                 return .requestSession(channel, session, timeout, promise)
             case .disconnected:
                 internalState = .failed(.unknown)
+                return .none
+            case .connectionFailed(let error):
+                internalState = .failed(error)
                 return .none
             case .authenticated:
                 assertionFailure("Invalid transition")
@@ -110,6 +120,9 @@ struct SSHConnectionStateMachine {
             case .disconnected:
                 internalState = .failed(.unknown)
                 return .callPromise(promise, .failure(.unknown))
+            case .connectionFailed(let error):
+                internalState = .failed(error)
+                return .callPromise(promise, .failure(error))
             case .authenticated:
                 assertionFailure("Invalid transition")
                 return .none
@@ -141,6 +154,9 @@ struct SSHConnectionStateMachine {
             case .disconnected:
                 internalState = .failed(.unknown)
                 return .callPromise(promise, .failure(.unknown))
+            case .connectionFailed(let error):
+                internalState = .failed(error)
+                return .callPromise(promise, .failure(error))
             }
         case .disconnecting(_, let promise, let error):
             switch event {
@@ -166,6 +182,8 @@ struct SSHConnectionStateMachine {
             case .connected:
                 assertionFailure("Invalid transition")
                 return .none
+            case .connectionFailed:
+                return .none
             }
         case .failed:
             switch event {
@@ -184,6 +202,8 @@ struct SSHConnectionStateMachine {
                 return .none
             case .connected:
                 assertionFailure("Invalid transition")
+                return .none
+            case .connectionFailed:
                 return .none
             }
         }

@@ -1,7 +1,13 @@
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 
 import Foundation
-import NIO
-import NIOSSH
+@preconcurrency import NIO
+@preconcurrency import NIOSSH
 import NIOTransportServices
 
 class IOSSHConnection {
@@ -131,19 +137,13 @@ class IOSSHConnection {
         #else
         clientBootstrap = ClientBootstrap(group: eventLoopGroup)
         #endif
+        let installer = SSHBootstrapInstaller(
+            clientConfiguration: clientConfiguration,
+            eventLoop: self.eventLoop,
+            timeout: timeout
+        )
         let bootstrap = clientBootstrap.channelInitializer { channel in
-            channel.pipeline.addHandlers([
-                NIOSSHHandler(
-                    role: .client(clientConfiguration),
-                    allocator: channel.allocator,
-                    inboundChildChannelInitializer: nil
-                ),
-                SSHAuthenticationHandler(
-                    eventLoop: self.eventLoop,
-                    timeout: .seconds(Int64(timeout))
-                ),
-                NIOCloseOnErrorHandler(),
-            ])
+            installer.install(on: channel)
         }
         .connectTimeout(.seconds(Int64(timeout)))
         .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
@@ -172,8 +172,8 @@ class IOSSHConnection {
             }
             self?.trigger(.authenticated(channel))
         }
-        channel.whenFailure { [weak self] _ in
-            self?.trigger(.disconnected)
+        channel.whenFailure { [weak self] error in
+            self?.trigger(.connectionFailed(Self.mapConnectionFailure(error)))
         }
     }
 
@@ -225,5 +225,128 @@ class IOSSHConnection {
             sessionTask.didEnd(result)
         }
         promise.completeWith(result)
+    }
+
+    private static func mapConnectionFailure(_ error: Error) -> SSHConnectionError {
+        if let sshError = error as? SSHConnectionError {
+            return sshError
+        }
+
+        if let authError = error as? SSHAuthenticationHandler.AuthenticationError {
+            switch authError {
+            case .timeout:
+                return .timeout
+            case .endedChannel:
+                return .networkUnavailable
+            }
+        }
+
+        if error is BuiltInSSHAuthenticationValidator.AuthenticationError {
+            return .authenticationFailed
+        }
+
+        if let ioError = error as? IOError {
+            return mapErrno(ioError.errnoCode)
+        }
+
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain {
+            return mapErrno(CInt(nsError.code))
+        }
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorTimedOut:
+                return .timeout
+            case NSURLErrorCannotConnectToHost,
+                 NSURLErrorNetworkConnectionLost,
+                 NSURLErrorNotConnectedToInternet,
+                 NSURLErrorCannotFindHost:
+                return .networkUnavailable
+            default:
+                break
+            }
+        }
+
+        let description = String(describing: error).lowercased()
+        if description.contains("timed out") {
+            return .timeout
+        }
+        if description.contains("connection reset")
+            || description.contains("econnreset")
+        {
+            return .connectionReset
+        }
+        if description.contains("connection refused")
+            || description.contains("network is unreachable")
+            || description.contains("no route to host")
+            || description.contains("econnrefused")
+        {
+            return .networkUnavailable
+        }
+        if description.contains("authentication") || description.contains("userauth") {
+            return .authenticationFailed
+        }
+
+        return .unknown
+    }
+
+    private static func mapErrno(_ errnoCode: CInt) -> SSHConnectionError {
+        switch errnoCode {
+        case ETIMEDOUT:
+            return .timeout
+        case ECONNRESET:
+            return .connectionReset
+        case ECONNREFUSED,
+             ECONNABORTED,
+             ENETDOWN,
+             ENETUNREACH,
+             EHOSTDOWN,
+             EHOSTUNREACH,
+             ENOTCONN,
+             EPIPE:
+            return .networkUnavailable
+        case EACCES, EPERM:
+            return .authenticationFailed
+        default:
+            return .unknown
+        }
+    }
+}
+
+private final class SSHBootstrapInstaller: @unchecked Sendable {
+    private let clientConfiguration: SSHClientConfiguration
+    private let eventLoop: EventLoop
+    private let timeout: TimeInterval
+
+    init(
+        clientConfiguration: SSHClientConfiguration,
+        eventLoop: EventLoop,
+        timeout: TimeInterval
+    ) {
+        self.clientConfiguration = clientConfiguration
+        self.eventLoop = eventLoop
+        self.timeout = timeout
+    }
+
+    func install(on channel: Channel) -> EventLoopFuture<Void> {
+        do {
+            try channel.pipeline.syncOperations.addHandler(
+                NIOSSHHandler(
+                    role: .client(clientConfiguration),
+                    allocator: channel.allocator,
+                    inboundChildChannelInitializer: nil
+                )
+            )
+            try channel.pipeline.syncOperations.addHandler(
+                SSHAuthenticationHandler(
+                    eventLoop: eventLoop,
+                    timeout: .seconds(Int64(timeout))
+                )
+            )
+            try channel.pipeline.syncOperations.addHandler(NIOCloseOnErrorHandler())
+            return channel.eventLoop.makeSucceededFuture(())
+        } catch {
+            return channel.eventLoop.makeFailedFuture(error)
+        }
     }
 }

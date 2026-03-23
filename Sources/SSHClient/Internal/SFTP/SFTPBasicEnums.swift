@@ -1,3 +1,9 @@
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 /// A specific version of the SFTP protocol.
 enum SFTPProtocolVersion: RawRepresentable, Hashable, Comparable {
     /// SFTP version 3 - https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02

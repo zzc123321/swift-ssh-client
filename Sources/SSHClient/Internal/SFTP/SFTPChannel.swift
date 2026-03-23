@@ -1,7 +1,13 @@
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 
 import Foundation
-import NIO
-import NIOCore
+@preconcurrency import NIO
+@preconcurrency import NIOCore
 
 protocol SFTPChannel {
     func close() -> Future<Void>
@@ -236,7 +242,7 @@ class IOSFTPChannel: SFTPChannel {
         }
     }
 
-    private func trigger(_ event: SFTPClientEvent) {
+    fileprivate func trigger(_ event: SFTPClientEvent) {
         let old = state
         let action = stateMachine.handle(event)
         let new = state
@@ -272,16 +278,46 @@ class IOSFTPChannel: SFTPChannel {
     }
 }
 
+private final class SFTPPipelineInstaller: @unchecked Sendable {
+    private weak var owner: IOSFTPChannel?
+
+    init(owner: IOSFTPChannel) {
+        self.owner = owner
+    }
+
+    func installDataWrappers(on channel: Channel) -> EventLoopFuture<Void> {
+        do {
+            try channel.pipeline.syncOperations.addHandler(SSHChannelDataUnwrapper())
+            try channel.pipeline.syncOperations.addHandler(SSHOutboundChannelDataWrapper())
+            return channel.eventLoop.makeSucceededFuture(())
+        } catch {
+            return channel.eventLoop.makeFailedFuture(error)
+        }
+    }
+
+    func installSFTPPipeline(on channel: Channel) -> EventLoopFuture<Void> {
+        do {
+            try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(SFTPMessageParser()))
+            try channel.pipeline.syncOperations.addHandler(MessageToByteHandler(SFTPMessageSerializer()))
+            try channel.pipeline.syncOperations.addHandler(
+                SFTPClientInboundHandler { [weak owner] response in
+                    owner?.trigger(.inboundMessage(response))
+                }
+            )
+            try channel.pipeline.syncOperations.addHandler(NIOCloseOnErrorHandler())
+            return channel.eventLoop.makeSucceededFuture(())
+        } catch {
+            return channel.eventLoop.makeFailedFuture(error)
+        }
+    }
+}
+
 import NIOSSH
 
 extension IOSFTPChannel {
     func start(in context: SSHSessionContext) {
         let channel = context.channel
-        let deserializeHandler = ByteToMessageHandler(SFTPMessageParser())
-        let serializeHandler = MessageToByteHandler(SFTPMessageSerializer())
-        let sftpInboundHandler = SFTPClientInboundHandler { [weak self] response in
-            self?.trigger(.inboundMessage(response))
-        }
+        let installer = SFTPPipelineInstaller(owner: self)
         let startPromise = channel.eventLoop.makePromise(
             of: Void.self
         )
@@ -300,22 +336,12 @@ extension IOSFTPChannel {
             .futureResult
             .map { channel }
             .flatMap { channel in
-                channel.pipeline.addHandlers(
-                    [
-                        SSHChannelDataUnwrapper(),
-                        SSHOutboundChannelDataWrapper(),
-                    ]
-                )
-                .map { channel }
+                installer.installDataWrappers(on: channel)
+                    .map { channel }
             }
             .flatMap { channel in
-                channel.pipeline.addHandlers(
-                    deserializeHandler,
-                    serializeHandler,
-                    sftpInboundHandler,
-                    NIOCloseOnErrorHandler()
-                )
-                .map { channel }
+                installer.installSFTPPipeline(on: channel)
+                    .map { channel }
             }
             .flatMap { [weak self] channel in
                 self?.trigger(.start(channel, startPromise))

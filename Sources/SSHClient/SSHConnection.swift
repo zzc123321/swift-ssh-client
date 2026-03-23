@@ -1,3 +1,9 @@
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 import Foundation
 import NIO
 import NIOSSH
@@ -6,6 +12,9 @@ public enum SSHConnectionError: Error {
     case requireActiveConnection
     case unknown
     case timeout
+    case connectionReset
+    case networkUnavailable
+    case authenticationFailed
 }
 
 public class SSHConnection: @unchecked Sendable {

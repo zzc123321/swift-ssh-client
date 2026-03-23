@@ -1,3 +1,9 @@
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 
 import Foundation
 import NIO
@@ -22,33 +28,49 @@ class StartShellHandler: ChannelInboundHandler {
     deinit {}
 
     func handlerAdded(context: ChannelHandlerContext) {
-        _ = context
+        let startupFuture = context
             .channel
             .setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .flatMap {
-                let promise = context.channel.eventLoop.makePromise(of: Void.self)
-                let request = SSHChannelRequestEvent.ShellRequest(wantReply: true)
-                context.triggerUserOutboundEvent(
-                    request,
-                    promise: promise
+                // Try PTY first for interactive shells. If the server rejects
+                // PTY allocation, continue to request shell without PTY.
+                let ptyPromise = context.channel.eventLoop.makePromise(of: Void.self)
+                let ptyRequest = SSHChannelRequestEvent.PseudoTerminalRequest(
+                    wantReply: true,
+                    term: "xterm-256color",
+                    terminalCharacterWidth: 120,
+                    terminalRowHeight: 40,
+                    terminalPixelWidth: 0,
+                    terminalPixelHeight: 0,
+                    terminalModes: SSHTerminalModes([:])
                 )
-                return promise.futureResult
+                context.triggerUserOutboundEvent(
+                    ptyRequest,
+                    promise: ptyPromise
+                )
+                return ptyPromise.futureResult.flatMapError { _ in
+                    context.channel.eventLoop.makeSucceededFuture(())
+                }
             }
-            .flatMapError { _ in
-                // we close the channel in case of error
-                context
-                    .channel
-                    .closeFuture
+            .flatMap {
+                let shellPromise = context.channel.eventLoop.makePromise(of: Void.self)
+                let shellRequest = SSHChannelRequestEvent.ShellRequest(wantReply: true)
+                context.triggerUserOutboundEvent(
+                    shellRequest,
+                    promise: shellPromise
+                )
+                return shellPromise.futureResult
             }
+
+        startupFuture.whenSuccess { [weak self] in
+            self?.triggerStart()
+        }
+        startupFuture.whenFailure { _ in
+            context.close(promise: nil)
+        }
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        switch event {
-        case is ChannelSuccessEvent:
-            triggerStart()
-        default:
-            break
-        }
         context.fireUserInboundEventTriggered(event)
     }
 

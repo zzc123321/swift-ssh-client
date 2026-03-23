@@ -1,5 +1,11 @@
 // swift-tools-version: 5.7
 // The swift-tools-version declares the minimum version of Swift required to build this package.
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 
 import PackageDescription
 
@@ -34,4 +40,6 @@ let package = Package(
             dependencies: ["SSHClient"]
         ),
     ]
+    ,
+    swiftLanguageVersions: [.v5]
 )

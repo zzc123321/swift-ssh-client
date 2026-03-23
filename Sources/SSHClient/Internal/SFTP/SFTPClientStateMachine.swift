@@ -1,3 +1,9 @@
+//
+//  Copyright © 2026 Zhang Zhichao. All rights reserved.
+//  This software is provided "as is", without warranty of any kind.
+//
+//  =============================================================
+//
 import Foundation
 import NIO
 
@@ -203,8 +209,11 @@ struct SFTPClientStateMachine {
                     internalState = .disconnected
                 }
                 return .callPromise(promise, .success(()))
-            case .inboundMessage, .requestDisconnection, .start, .requestMessage, .messageSent, .messageFailed:
-                assertionFailure("Unexpected state")
+            case .requestMessage(_, let responsePromise):
+                return .callResponsePromise(responsePromise, .failure(SFTPError.connectionClosed))
+            case .requestDisconnection:
+                return .none
+            case .inboundMessage, .start, .messageSent, .messageFailed:
                 return .none
             }
         case .disconnected, .failed:
@@ -218,7 +227,7 @@ struct SFTPClientStateMachine {
             case .messageSent, .messageFailed:
                 break
             case .inboundMessage, .disconnected:
-                assertionFailure("Unexpected state")
+                break
             }
             return .none
         }
