@@ -107,9 +107,11 @@ class IOSSHConnection {
     }
 
     private func connect(timeout: TimeInterval) {
+        let authFailureState = BuiltInSSHAuthenticationFailureState()
         var clientConfiguration = SSHClientConfiguration(
             userAuthDelegate: BuiltInSSHAuthenticationValidator(
-                authentication: authentication
+                authentication: authentication,
+                failureState: authFailureState
             ),
             serverAuthDelegate: BuiltInSSHClientServerAuthenticationValidator(
                 validation: authentication.hostKeyValidation
@@ -140,7 +142,8 @@ class IOSSHConnection {
         let installer = SSHBootstrapInstaller(
             clientConfiguration: clientConfiguration,
             eventLoop: self.eventLoop,
-            timeout: timeout
+            timeout: timeout,
+            authFailureState: authFailureState
         )
         let bootstrap = clientBootstrap.channelInitializer { channel in
             installer.install(on: channel)
@@ -158,9 +161,12 @@ class IOSSHConnection {
                     }
                     .map { channel }
                     .flatMapError { error in
-                        // we close the created channel and spread the error
+                        // Preserve the original authentication error even if the channel
+                        // is already closing, otherwise wrong-password failures collapse
+                        // into a generic close error and surface as `.unknown`.
                         channel
                             .close()
+                            .recover { _ in }
                             .flatMapThrowing {
                                 throw error
                             }
@@ -317,15 +323,18 @@ private final class SSHBootstrapInstaller: @unchecked Sendable {
     private let clientConfiguration: SSHClientConfiguration
     private let eventLoop: EventLoop
     private let timeout: TimeInterval
+    private let authFailureState: BuiltInSSHAuthenticationFailureState
 
     init(
         clientConfiguration: SSHClientConfiguration,
         eventLoop: EventLoop,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        authFailureState: BuiltInSSHAuthenticationFailureState
     ) {
         self.clientConfiguration = clientConfiguration
         self.eventLoop = eventLoop
         self.timeout = timeout
+        self.authFailureState = authFailureState
     }
 
     func install(on channel: Channel) -> EventLoopFuture<Void> {
@@ -340,7 +349,8 @@ private final class SSHBootstrapInstaller: @unchecked Sendable {
             try channel.pipeline.syncOperations.addHandler(
                 SSHAuthenticationHandler(
                     eventLoop: eventLoop,
-                    timeout: .seconds(Int64(timeout))
+                    timeout: .seconds(Int64(timeout)),
+                    failureState: authFailureState
                 )
             )
             try channel.pipeline.syncOperations.addHandler(NIOCloseOnErrorHandler())

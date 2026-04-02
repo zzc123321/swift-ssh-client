@@ -73,9 +73,8 @@ class SSHConnectionTests: XCTestCase {
         let expect = XCTestExpectation()
         connection.ssh.start(withTimeout: 1.0) { result in
             XCTAssertTrue(result.isFailure)
-            /* Seems like the only way to detect failure is to use a timeout :/  */
-            XCTAssertEqual(connection.state, .failed(.unknown))
-            XCTAssertEqual(connection.updates, [.failed(.unknown)])
+            XCTAssertEqual(connection.state, .failed(.authenticationFailed))
+            XCTAssertEqual(connection.updates, [.failed(.authenticationFailed)])
             self.wait(timeout: 0.2)
             XCTAssertFalse(self.server.hasActiveChild)
             expect.fulfill()

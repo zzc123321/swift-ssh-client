@@ -9,17 +9,35 @@ import Foundation
 import NIO
 import NIOSSH
 
-struct BuiltInSSHAuthenticationValidator: NIOSSHClientUserAuthenticationDelegate {
+final class BuiltInSSHAuthenticationFailureState {
+    var lastError: BuiltInSSHAuthenticationValidator.AuthenticationError?
+}
+
+final class BuiltInSSHAuthenticationValidator: NIOSSHClientUserAuthenticationDelegate {
     enum AuthenticationError: Error {
         case unavailableMethod
+        case exhaustedCredentials
     }
 
     let authentication: SSHAuthentication
+    private let failureState: BuiltInSSHAuthenticationFailureState
+    private var hasSubmittedBuiltInOffer = false
+
+    init(authentication: SSHAuthentication, failureState: BuiltInSSHAuthenticationFailureState = BuiltInSSHAuthenticationFailureState()) {
+        self.authentication = authentication
+        self.failureState = failureState
+    }
 
     func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods,
                                 nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
         switch authentication.method.implementation {
         case .none:
+            guard hasSubmittedBuiltInOffer == false else {
+                failureState.lastError = .exhaustedCredentials
+                nextChallengePromise.fail(AuthenticationError.exhaustedCredentials)
+                return
+            }
+            hasSubmittedBuiltInOffer = true
             nextChallengePromise.succeed(
                 NIOSSHUserAuthenticationOffer(
                     username: authentication.username,
@@ -28,10 +46,17 @@ struct BuiltInSSHAuthenticationValidator: NIOSSHClientUserAuthenticationDelegate
                 )
             )
         case .password(let password):
+            guard hasSubmittedBuiltInOffer == false else {
+                failureState.lastError = .exhaustedCredentials
+                nextChallengePromise.fail(AuthenticationError.exhaustedCredentials)
+                return
+            }
             guard availableMethods.contains(.password) else {
+                failureState.lastError = .unavailableMethod
                 nextChallengePromise.fail(AuthenticationError.unavailableMethod)
                 return
             }
+            hasSubmittedBuiltInOffer = true
             nextChallengePromise.succeed(
                 NIOSSHUserAuthenticationOffer(
                     username: authentication.username,
@@ -72,15 +97,17 @@ class SSHAuthenticationHandler: ChannelInboundHandler {
     typealias InboundIn = Any
 
     private let promise: EventLoopPromise<Void>
+    private let failureState: BuiltInSSHAuthenticationFailureState
     public var authenticated: EventLoopFuture<Void> {
         promise.futureResult
     }
 
     private let task: Scheduled<Void>
 
-    init(eventLoop: EventLoop, timeout: TimeAmount) {
+    init(eventLoop: EventLoop, timeout: TimeAmount, failureState: BuiltInSSHAuthenticationFailureState) {
         let promise = eventLoop.makePromise(of: Void.self)
         self.promise = promise
+        self.failureState = failureState
         task = eventLoop.scheduleTask(in: timeout) {
             promise.fail(AuthenticationError.timeout)
         }
@@ -88,7 +115,7 @@ class SSHAuthenticationHandler: ChannelInboundHandler {
 
     deinit {
         task.cancel()
-        promise.fail(AuthenticationError.endedChannel)
+        promise.fail(failureState.lastError ?? AuthenticationError.endedChannel)
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
@@ -96,5 +123,11 @@ class SSHAuthenticationHandler: ChannelInboundHandler {
             promise.succeed(())
         }
         context.fireUserInboundEventTriggered(event)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        task.cancel()
+        promise.fail(failureState.lastError ?? AuthenticationError.endedChannel)
+        context.fireChannelInactive()
     }
 }
